@@ -4,7 +4,8 @@
   "scripts": {
     "build": "cp node_modules/@supabase/supabase-js/dist/umd/supabase.js docs/js/supabase.js && cp node_modules/@supabase/supabase-js/LICENSE docs/js/supabase.LICENSE && cp node_modules/dompurify/dist/purify.min.js docs/js/purify.min.js && cp node_modules/dompurify/LICENSE docs/js/purify.LICENSE && shadow-cljs release app",
     "watch": "shadow-cljs watch app",
-    "test": "npm run build && node --test test/*.test.cjs",
+    "test": "npm run build && node --test test/*.test.cjs && npm run test:auth",
+    "test:auth": "shadow-cljs compile auth-test && node target/auth-test.js",
     "test:sql": "bash test/sql-test.sh"
   },
   "devDependencies": {

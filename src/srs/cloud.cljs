@@ -1,4 +1,5 @@
-(ns srs.cloud)
+(ns srs.cloud
+  (:require [clojure.string :as str]))
 
 (def config (or (aget js/window "SRS_CONFIG") #js {}))
 (def url (aget config "supabaseUrl"))
@@ -8,19 +9,75 @@
   (and (string? url) (not= "" url)
        (string? publishable-key) (not= "" publishable-key)))
 
+(defn consume-link-error! []
+  (let [location (js/URL. (.-href js/location))
+        query (.-searchParams location)
+        fragment (js/URLSearchParams. (subs (.-hash location) 1))
+        error-keys ["error" "error_code" "error_description"]
+        failed? (some #(or (.has query %) (.has fragment %)) error-keys)]
+    (when failed?
+      (doseq [key error-keys]
+        (.delete query key)
+        (.delete fragment key))
+      (when (some #(.has (js/URLSearchParams. (subs (.-hash location) 1)) %) error-keys)
+        (set! (.-hash location) (.toString fragment)))
+      (.replaceState js/history nil "" (.-href location))
+      :link-expired)))
+
+(defonce auth-problem (atom (when (configured?) (consume-link-error!))))
+
+(defn auth-error-kind [error]
+  (if (or (#{"refresh_token_not_found" "refresh_token_already_used"
+             "session_expired" "session_not_found" "invalid_grant"}
+           (aget error "code"))
+          (#{401 403} (aget error "status")))
+    :expired
+    :unavailable))
+
+(defn monitored-fetch [resource options]
+  (let [auth? (str/starts-with? (str resource) (str url "/auth/v1/token"))]
+    (-> (js/fetch resource options)
+        (.then (fn [response]
+                 (if (and auth? (not (.-ok response)))
+                   (-> (.json (.clone response))
+                       (.then (fn [error]
+                                (aset error "status" (.-status response))
+                                (reset! auth-problem (auth-error-kind error))
+                                response)
+                              (fn [_]
+                                (reset! auth-problem (auth-error-kind #js {:status (.-status response)}))
+                                response)))
+                   response))
+               (fn [error]
+                 (when auth? (reset! auth-problem :unavailable))
+                 (throw error))))))
+
 (defonce client
   (when (configured?)
     (js-invoke js/supabase "createClient" url publishable-key
-               #js {:auth #js {:persistSession true
+               #js {:global #js {:fetch monitored-fetch}
+                    :auth #js {:persistSession true
                                :autoRefreshToken true
                                :detectSessionInUrl true}})))
 
 (defn listen-auth! [handler]
+  ;; INITIAL_SESSION reports null for both a missing session and a failed
+  ;; refresh. Observe only token-request failures to retain that distinction.
+  (add-watch auth-problem ::auth-errors
+             (fn [_ _ _ problem]
+               (when problem
+                 (js/setTimeout #(when (= problem @auth-problem)
+                                   (handler nil problem)) 0))))
   (js-invoke (aget client "auth") "onAuthStateChange"
              (fn [event session]
                (when (#{"INITIAL_SESSION" "SIGNED_IN" "SIGNED_OUT"
-                        "USER_UPDATED"} event)
-                 (js/setTimeout #(handler (some-> session (aget "user"))) 0)))))
+                        "TOKEN_REFRESHED" "USER_UPDATED"} event)
+                 (let [user (some-> session (aget "user"))]
+                   (when user (reset! auth-problem nil))
+                   (js/setTimeout #(handler user @auth-problem) 0))))))
+
+(defn session! []
+  (js-invoke (aget client "auth") "getSession"))
 
 (defn sign-in! [email]
   (js-invoke (aget client "auth") "signInWithOtp"

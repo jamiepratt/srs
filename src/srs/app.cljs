@@ -259,14 +259,62 @@
                                     "Default")
                   :editing nil :busy? false :selected-id nil :revealed? false
                   :pending-import nil :import-destination "" :import-new-deck ""
-                  :auth-loading? true :message nil :account-deletion-message nil})
+                  :auth-loading? true :auth-problem nil :message nil :account-deletion-message nil})
         (load-cloud! user-id)
         (load-shared-decks! user-id))
       (set-ui! {:user nil :cards [] :decks ["Default"] :shared-decks []
                 :current-deck "Default" :editing nil :selected-id nil :revealed? false
                 :pending-import nil :import-destination "" :import-new-deck ""
-                :auth-loading? false :busy? false
+                :auth-loading? false :auth-problem nil :busy? false
                 :message (:account-deletion-message @app-state)}))))
+
+(defonce auth-attempt (atom 0))
+
+(defn auth-result! [user problem]
+  (cond
+    user
+    (let [recovering? (or (= :unavailable (:auth-problem @app-state))
+                          (:auth-retrying? @app-state))
+          same-user? (= (aget user "id") (get-in @app-state [:user :id]))]
+      (swap! auth-attempt inc)
+      (set-ui! {:auth-problem nil :auth-retrying? false})
+      (if (and recovering? same-user?)
+        (do (set-ui! {:auth-loading? true})
+            (load-cloud! (aget user "id")))
+        (auth-changed! user)))
+
+    problem
+    (do
+      (swap! auth-attempt inc)
+      (when (not= :unavailable problem) (auth-changed! nil))
+      (set-ui! {:auth-loading? false :busy? false :auth-problem problem :auth-retrying? false
+                :message (case problem
+                           :expired "Your session has expired. Request a new sign-in link."
+                           :link-expired "This sign-in link has expired or is invalid. Request a new link."
+                           nil)}))
+
+    (not= :unavailable (:auth-problem @app-state))
+    (do (swap! auth-attempt inc) (auth-changed! nil))))
+
+(defn start-auth-timeout! []
+  (let [attempt (swap! auth-attempt inc)]
+    (js/setTimeout #(when (and (= attempt @auth-attempt) (:auth-loading? @app-state))
+                      (auth-result! nil :unavailable)) 10000)
+    attempt))
+
+(defn retry-auth! []
+  (set-ui! {:auth-loading? true :auth-retrying? true :auth-problem nil :message nil})
+  (let [attempt (start-auth-timeout!)]
+    (-> (cloud/session!)
+        (.then (fn [result]
+                 (when (= attempt @auth-attempt)
+                   (auth-result! (some-> result (aget "data") (aget "session") (aget "user"))
+                                 (if-let [error (aget result "error")]
+                                   (cloud/auth-error-kind error)
+                                   @cloud/auth-problem))))
+               (fn [_]
+                 (when (= attempt @auth-attempt)
+                   (auth-result! nil :unavailable)))))))
 
 (defn create-cloud-card! [card]
   (when-not (:busy? @app-state)
@@ -1436,7 +1484,7 @@
 
 (defn render! []
   (let [root (.getElementById js/document "app")
-        {:keys [cards message storage-error user auth-loading?]} @app-state
+        {:keys [cards message storage-error user auth-loading? auth-problem]} @app-state
         manage? (= "#manage-decks" (.-hash js/location))
         header (element "header" "site-header" nil)
         layout (element "div" "layout" nil)
@@ -1459,6 +1507,12 @@
       (append! root (element "p" "notice" (or storage-error message))))
     (cond
       storage-error nil
+      (= :unavailable auth-problem)
+      (let [panel (element "section" "login-form" nil)]
+        (append! panel (element "h2" nil "Cannot reach your account")
+                 (element "p" nil "Check your connection or try again shortly. Your saved session has been kept.")
+                 (button "Retry" "button" retry-auth!))
+        (append! root panel))
       (and (cloud/configured?) auth-loading?)
       (append! root (element "p" "empty" "Loading your account..."))
       (and (cloud/configured?) (not user))
@@ -1518,6 +1572,7 @@
   (.addEventListener js/document "keydown" handle-key!)
   (.addEventListener js/window "hashchange" #(set-ui! {:editing nil}))
   (when (cloud/configured?)
-    (cloud/listen-auth! auth-changed!))
+    (start-auth-timeout!)
+    (cloud/listen-auth! auth-result!))
   (sync-deck-url!)
   (render!))

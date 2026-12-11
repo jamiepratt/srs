@@ -88,7 +88,12 @@ contains one user's card text, FSRS scheduling state, and review history. Row
 level security limits reads and writes to that user. A `revision` field rejects
 stale reviews, edits, moves, and deletions from another device.
 Sending a sign-in link requires agreement to the public Terms of Service in
-`docs/terms.html`. Manage decks offers account deletion beside Sign out. It
+`docs/terms.html`. Expired or invalid email links explain how to request another
+link. Expired sessions return to the email form. Connection failures and account
+initialization taking more than 10 seconds show **Retry**, preserving the saved
+session. A late successful refresh still opens the cards. Consumed auth error
+parameters are removed from the URL while preserving the deck and page route.
+Manage decks offers account deletion beside Sign out. It
 requires confirmation and the account email, then calls the authenticated
 `delete_account` database function to remove the auth user and cloud data.
 Migration `202609260002_delete_account.sql` provides the deletion function.
@@ -169,7 +174,10 @@ deck. The database never cascades a deck deletion into card deletion.
 ### Tests
 
 `npm test` builds and exercises the public UI with jsdom, localStorage, and a
-Supabase boundary stand-in. `npm run test:sql` requires local PostgreSQL with
+Supabase boundary stand-in. It also runs the ClojureScript auth recovery tests
+with the real Supabase browser SDK and a substituted network boundary;
+`npm run test:auth` runs those tests against the current static build.
+`npm run test:sql` requires local PostgreSQL with
 permission to create a temporary database (and test roles if absent). It applies
 all migrations, tests authenticated operations and isolation, and exercises
 concurrent card insertion/deletion and last-deck deletion. The temporary database
